@@ -57,6 +57,10 @@ class TranscriptionManager: ObservableObject {
     private var overlayWindowStyle: String = "" // style the current window was built for
     private var eventMonitor: Any?
 
+    // Screen where recording was triggered — drives correct overlay placement per monitor
+    @Published var overlayScreenHasNotch: Bool = true
+    private var overlayTargetScreen: NSScreen?
+
     init() {
         loadHistory()
     }
@@ -101,6 +105,10 @@ class TranscriptionManager: ObservableObject {
                 }
                 NSSound(named: "Basso")?.play()
                 job.recorder.startRecording()
+                // Capture the display where the user is working so the overlay lands on the right monitor
+                let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+                self.overlayTargetScreen = mouseScreen ?? NSScreen.main
+                self.overlayScreenHasNotch = (self.overlayTargetScreen?.safeAreaInsets.top ?? 0) > 0
                 self.objectWillChange.send()
                 self.jobs.append(job)
                 self.updateOverlay()
@@ -404,15 +412,20 @@ class TranscriptionManager: ObservableObject {
         let height = count * rowH + max(0, count - 1) * divH + notchClearance
         let width: CGFloat = 320
 
-        // Primary screen (the one with the menu bar / notch) is always screens[0]
-        let screen = NSScreen.screens.first ?? NSScreen.main!
+        // Use the screen where recording was triggered; fall back to main screen
+        let screen = overlayTargetScreen ?? NSScreen.screens.first ?? NSScreen.main!
         // Center of the screen — the notch is always here
         let screenCenterX = screen.frame.minX + screen.frame.width / 2
 
-        // Final frame: pinned to the very top, expands from center outward
+        // On non-notch screens sit just below the menu bar; on notch screens pin to screen top
+        let yTop: CGFloat = overlayScreenHasNotch
+            ? round(screen.frame.maxY)
+            : round(screen.visibleFrame.maxY) + notchClearance  // visibleFrame already excludes menu bar
+
+        // Final frame: pinned to the very top (or just below menu bar on non-notch), expands from center outward
         let targetFrame = NSRect(
-            x: screenCenterX - width / 2,
-            y: screen.frame.maxY - height,
+            x: round(screenCenterX - width / 2),
+            y: yTop - height,
             width: width,
             height: height
         )
@@ -426,8 +439,8 @@ class TranscriptionManager: ObservableObject {
             // expand outward to both sides — the "notch growing" visual.
             let notchW: CGFloat = 130
             let startFrame = NSRect(
-                x: screenCenterX - notchW / 2,
-                y: screen.frame.maxY - notchClearance,
+                x: round(screenCenterX - notchW / 2),
+                y: yTop - notchClearance,
                 width: notchW,
                 height: notchClearance
             )
@@ -455,12 +468,23 @@ class TranscriptionManager: ObservableObject {
         // Mini style: fixed height (notch height only), expands left+right — never grows downward
         let height: CGFloat = 32
         let width: CGFloat = 250  // 40 (left) + 162 (notch) + 40 (right) + 4*2 (padding)
-        let screen = NSScreen.screens.first ?? NSScreen.main!
+
+        // Use the screen where recording was triggered; fall back to main screen
+        let screen = overlayTargetScreen ?? NSScreen.screens.first ?? NSScreen.main!
         let screenCenterX = screen.frame.minX + screen.frame.width / 2
 
+        // On notch screens: pin flush to the top of the screen (view merges with the hardware notch).
+        // On non-notch screens: float just below the menu bar as a standalone pill.
+        let yOrigin: CGFloat
+        if overlayScreenHasNotch {
+            yOrigin = round(screen.frame.maxY) - height  // flush — no gap
+        } else {
+            yOrigin = round(screen.visibleFrame.maxY) - height - 4  // small breathing room
+        }
+
         let targetFrame = NSRect(
-            x: screenCenterX - width / 2,
-            y: screen.frame.maxY - height,
+            x: round(screenCenterX - width / 2),
+            y: yOrigin,
             width: width,
             height: height
         )
@@ -470,11 +494,12 @@ class TranscriptionManager: ObservableObject {
             let window = makeOverlayWindow(width: width, height: height, level: level, style: "dynamicIslandMini")
             overlayWindow = window
 
-            // Start fully hidden above the screen at notch width, then spring outward+downward
+            // Start hidden: on notch screens animate down from inside the notch;
+            // on non-notch screens start at the final position (fade in only, no slide).
             let notchW: CGFloat = 162
             let startFrame = NSRect(
-                x: screenCenterX - notchW / 2,
-                y: screen.frame.maxY,          // above screen — hidden inside notch
+                x: round(screenCenterX - notchW / 2),
+                y: overlayScreenHasNotch ? round(screen.frame.maxY) : yOrigin,
                 width: notchW,
                 height: height
             )
@@ -482,14 +507,14 @@ class TranscriptionManager: ObservableObject {
             overlayWindow?.setFrame(startFrame, display: false)
             overlayWindow?.orderFrontRegardless()
 
-            // Phase 1: fade in instantly as the spring begins
+            // Phase 1: fade in
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.08
                 ctx.allowsImplicitAnimation = true
                 overlayWindow?.animator().alphaValue = 1
             }
 
-            // Phase 2: spring outward+downward with overshoot (bounce)
+            // Phase 2: spring outward with overshoot (bounce)
             let bounceFrame = NSRect(
                 x: targetFrame.minX - 6,
                 y: targetFrame.minY - 5,
@@ -502,7 +527,7 @@ class TranscriptionManager: ObservableObject {
                 ctx.allowsImplicitAnimation = true
                 overlayWindow?.animator().setFrame(bounceFrame, display: true)
             }, completionHandler: {
-                // Phase 3: snap back to final size — this is the "bounce"
+                // Phase 3: snap back to final size — the "bounce"
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.22
                     ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.33, 0.0, 0.66, 1.0)

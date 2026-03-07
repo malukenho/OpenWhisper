@@ -99,6 +99,8 @@ pip3 install openai-whisper
 
 > 💡 A floating overlay appears while recording so you always know it's listening. Each row in the overlay shows the **target app icon** and current state. You can freely switch to other apps while Whisper is transcribing — and you can start a **new recording** while the previous one is still being processed. Jobs are queued and each result is pasted into the correct window in order.
 
+> 🤫 **Silent environments** — OpenWhisper works great in quiet places like libraries, meetings, or open offices. Just speak in a low voice or a whisper; the `small` or `medium` model picks it up clearly. No need to speak loudly — the audio never leaves your Mac.
+
 ---
 
 ## ⚙️ Configuration

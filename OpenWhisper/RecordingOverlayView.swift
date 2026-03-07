@@ -77,7 +77,7 @@ struct DynamicIslandOverlayView: View {
             }
         }
         .background(Color.black)
-        .clipShape(NotchExpandShape(radius: 22))
+        .clipShape(IslandClipShape(hasNotch: manager.overlayScreenHasNotch, radius: 22))
         .animation(.spring(response: 0.4, dampingFraction: 0.78), value: manager.jobs.count)
     }
 }
@@ -274,6 +274,19 @@ struct JobRowView: View {
 
 /// Compact style: expands only left and right of the notch.
 /// Left = app icon, Right = waveform / transcribing icon / queue badge.
+// MARK: - Clip shape for island overlay (notch: flat top; non-notch: full pill)
+
+private struct IslandClipShape: Shape {
+    var hasNotch: Bool
+    var radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        hasNotch
+            ? NotchExpandShape(radius: radius).path(in: rect)
+            : RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+    }
+}
+
 struct DynamicIslandMiniOverlayView: View {
     @ObservedObject var manager: TranscriptionManager
 
@@ -296,7 +309,7 @@ struct DynamicIslandMiniOverlayView: View {
         .padding(.horizontal, 4)
         .frame(maxHeight: .infinity)
         .background(Color.black)
-        .clipShape(NotchExpandShape(radius: 16))
+        .clipShape(IslandClipShape(hasNotch: manager.overlayScreenHasNotch, radius: 16))
     }
 
     @ViewBuilder
