@@ -15,6 +15,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     
     func applicationDidFinishLaunching(_ notification: Notification) {
         manager.setupHotkey()
+        manager.refreshFloatingUI()
     }
     
     @objc func openHistory() {

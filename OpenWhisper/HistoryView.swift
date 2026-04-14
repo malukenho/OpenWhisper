@@ -66,9 +66,14 @@ struct HistoryView: View {
             }
             .padding()
             .background(Color(NSColor.windowBackgroundColor))
-            
+
             Divider()
-            
+
+            DictationProgressCard(stats: manager.dictationStats, style: .regular)
+                .padding(.horizontal)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+
             if manager.history.isEmpty {
                 VStack {
                     Spacer()

@@ -4,7 +4,7 @@
 
 **Your voice, instantly transcribed. Right where you need it.**
 
-OpenWhisper is a free, open-source macOS menu bar app that transcribes your speech locally — no cloud, no subscriptions, no privacy trade-offs. Hold a key, speak, release. Done.
+OpenWhisper is a free, open-source macOS menu bar app that transcribes your speech locally — no cloud, no subscriptions, no privacy trade-offs. Hold `FN` or click the floating peel, speak, release. Done.
 
 [![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black?logo=apple)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange?logo=swift)](https://swift.org)
@@ -23,10 +23,15 @@ Tired of switching windows to dictate text? OpenWhisper lives quietly in your me
 - 🎯 **Accurate** — Choose from 10+ Whisper models, from lightning-fast `tiny` to studio-grade `large-v3`.
 - 🌍 **Multilingual** — Detect language automatically or pin it to one of 20+ supported languages.
 - 🧠 **AI post-processing** — Optionally run transcriptions through Gemini AI or a macOS Shortcut before pasting (format code, fix grammar, translate — your rules).
+- 🏷️ **File tagging for coding assistants** — Auto-prefix file references like `user.js` with `@` before paste so Cursor and terminal agents can resolve them as context links.
 - 🎙️ **Two recording modes** — Push-to-Talk (hold `FN`) or Hands-Free (double-tap `FN`).
+- 🫧 **Persistent floating peel** — A tiny Wispr-style peel stays visible near the bottom of the screen, expands on hover, and can start dictation with a click.
+- 🔉 **Automatic volume ducking** — OpenWhisper lowers your Mac's output volume while recording and restores the exact previous level when dictation ends.
+- 🔔 **Custom dictation cues** — Bundled start/stop sounds play when recording begins and ends.
 - 🔀 **Switch apps freely while transcribing** — The target app is locked in at the moment you start recording. Walk away, switch windows, do something else — OpenWhisper will re-focus the right app and paste when it's done.
-- 🪟 **Target app indicator** — Every job in the overlay shows the icon of the app that will receive the transcription, so you always know where the text is going.
+- 📈 **History insights** — The History window shows progress cards like “you dictated 15 tweets” based on your cumulative word count.
 - 📋 **Transcription queue** — Start a new recording while the previous one is still being transcribed. Jobs stack up in the overlay and are processed one by one; each result is pasted into its own target app in order.
+- 🔊 **Playback-ready history** — Each history entry can keep its original WAV recording for replay later.
 
 ---
 
@@ -90,14 +95,21 @@ pip3 install openai-whisper
 
 ### Push-to-Talk (default)
 1. Click into any text field in any app
-2. **Hold** the `FN` key — recording starts (bubble turns to a mic)
+2. **Hold** the `FN` key — recording starts
 3. **Release** `FN` — Whisper transcribes and the text is pasted instantly
+
+### Floating Peel
+1. Hover the small peel near the bottom of the screen
+2. Click it to start dictation instantly
+3. Click the stop button in the expanded peel to finish, or cancel with `×`
 
 ### Hands-Free Mode
 1. **Double-tap** `FN` — recording starts
 2. **Single-tap** `FN` — recording stops and transcription begins
 
-> 💡 A floating overlay appears while recording so you always know it's listening. Each row in the overlay shows the **target app icon** and current state. You can freely switch to other apps while Whisper is transcribing — and you can start a **new recording** while the previous one is still being processed. Jobs are queued and each result is pasted into the correct window in order.
+> 💡 A persistent floating peel stays visible near the bottom of the screen so you always know dictation is ready. It expands on hover, shows live recording controls and waveform while listening, and switches into a compact processing state while queued jobs are being transcribed.
+
+> 🔉 While recording, OpenWhisper ducks your Mac's output volume so you can speak over music, videos, or calls. Your previous volume and mute state are restored automatically when dictation ends.
 
 > 🤫 **Silent environments** — OpenWhisper works great in quiet places like libraries, meetings, or open offices. Just speak in a low voice or a whisper; the `small` or `medium` model picks it up clearly. No need to speak loudly — the audio never leaves your Mac.
 
@@ -106,6 +118,12 @@ pip3 install openai-whisper
 ## ⚙️ Configuration
 
 Open **Settings** (`⌘,`) from the menu bar icon.
+
+### General Behavior
+| Option | Description |
+|---|---|
+| **Copy result to clipboard** | When disabled, OpenWhisper pastes the transcription and then restores your previous clipboard contents. |
+| **Floating peel** | Always-on Wispr-style peel near the bottom of the screen. Hover to expand, click to start dictation. |
 
 ### Whisper Configuration
 | Option | Description |
@@ -129,6 +147,12 @@ Route transcriptions through custom logic per app:
 - **Pass-through** — paste as-is
 - **macOS Shortcut** — run any Shortcut (e.g. grammar fix, translation)
 - **Gemini AI** — apply a custom prompt via the Gemini API (API key required)
+- **@ File Tagging** — automatically rewrite file references like `main.swift` to `@main.swift` for Cursor, Terminal, iTerm2, Warp, and other code-assistant workflows
+
+### History Window
+- Review every transcription with timestamp and optional processing source
+- Replay saved WAV recordings directly from history
+- See cumulative “dictation progress” equivalents like phrases, tweets, blog posts, and books
 
 ---
 
@@ -157,6 +181,9 @@ OpenWhisper is designed with privacy as a first principle:
 **Wrong language detected**
 > Pin the language explicitly in Whisper Configuration settings.
 
+**The floating peel is in the way**
+> It lives very close to the bottom edge of the screen by design. If you still want it adjusted, tweak the bottom offset in `TranscriptionManager.updatePersistentPeelOverlay()`.
+
 ---
 
 ## 🤝 Contributing
@@ -173,4 +200,3 @@ Pull requests are welcome! For major changes please open an issue first.
 ## 📄 License
 
 MIT © [Jefersson Nathan](https://github.com/malukenho)
-

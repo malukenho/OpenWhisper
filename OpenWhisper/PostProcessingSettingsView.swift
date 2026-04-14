@@ -8,6 +8,20 @@ struct PostProcessingSettingsView: View {
     @State private var showingAddRule = false
     @State private var editingRule: PostProcessingRule? = nil
 
+    // Preset rules added by the "Code Assistants" button.
+    private static let codeAssistantPresets: [(bundleID: String, name: String)] = [
+        ("com.todesktop.230313mzl4w4u92", "Cursor"),
+        ("com.apple.Terminal",            "Terminal"),
+        ("com.googlecode.iterm2",         "iTerm2"),
+        ("dev.warp.Warp-Stable",          "Warp"),
+    ]
+
+    private var missingPresets: [(bundleID: String, name: String)] {
+        Self.codeAssistantPresets.filter { preset in
+            !store.rules.contains { $0.appBundleID == preset.bundleID }
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -36,6 +50,37 @@ struct PostProcessingSettingsView: View {
             .background(Color.secondary.opacity(0.08))
 
             Divider()
+
+            // Code Assistants preset strip
+            if !missingPresets.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "at")
+                        .foregroundColor(.accentColor)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Code Assistants")
+                            .font(.subheadline).fontWeight(.semibold)
+                        Text("Auto-tag file references with @ for Cursor & terminal agents.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button("Add Rules") {
+                        for preset in missingPresets {
+                            store.rules.append(PostProcessingRule(
+                                appBundleID: preset.bundleID,
+                                appName: preset.name,
+                                action: .fileTagging
+                            ))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
+                .background(Color.accentColor.opacity(0.07))
+
+                Divider()
+            }
 
             // Rules list
             if store.rules.isEmpty {
@@ -191,6 +236,7 @@ struct RuleEditorView: View {
             switch rule?.action {
             case .shortcut: return "shortcut"
             case .gemini: return "gemini"
+            case .fileTagging: return "fileTagging"
             default: return "passThrough"
             }
         }())
@@ -256,8 +302,9 @@ struct RuleEditorView: View {
                         Text("Insert as-is").tag("passThrough")
                         Text("macOS Shortcut").tag("shortcut")
                         Text("Gemini AI").tag("gemini")
+                        Text("@ File Tagging").tag("fileTagging")
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
 
                     if actionType == "shortcut" {
                         TextField("Shortcut name", text: $shortcutName)
@@ -275,6 +322,12 @@ struct RuleEditorView: View {
                             .font(.body)
                             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
                         Text("Example: \"Fix grammar and punctuation in the following text:\"")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    if actionType == "fileTagging" {
+                        Label("File references like `user.js` are automatically prefixed with `@` before pasting, so Cursor and terminal agents can resolve them as file context links.", systemImage: "at")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -314,9 +367,10 @@ struct RuleEditorView: View {
     private func save() {
         let action: ActionType
         switch actionType {
-        case "shortcut": action = .shortcut(name: shortcutName)
-        case "gemini":   action = .gemini(prompt: geminiPrompt)
-        default:         action = .passThrough
+        case "shortcut":    action = .shortcut(name: shortcutName)
+        case "gemini":      action = .gemini(prompt: geminiPrompt)
+        case "fileTagging": action = .fileTagging
+        default:            action = .passThrough
         }
 
         let displayName: String

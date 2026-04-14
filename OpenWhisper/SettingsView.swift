@@ -25,7 +25,6 @@ struct SettingsView: View {
 
 struct GeneralSettingsTab: View {
     @ObservedObject var manager: TranscriptionManager
-    @AppStorage("overlayStyle") private var overlayStyle: String = "bubble"
 
     var body: some View {
         ScrollView {
@@ -94,22 +93,10 @@ struct GeneralSettingsTab: View {
                 // Overlay style
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {
-                        Label("Overlay Style", systemImage: "rectangle.on.rectangle")
+                        Label("Floating Peel", systemImage: "rectangle.on.rectangle")
                             .font(.headline)
 
-                        Picker("Overlay Style", selection: $overlayStyle) {
-                            Label("Bubble", systemImage: "bubble.left.fill").tag("bubble")
-                            Label("Dynamic Island (beta)", systemImage: "pill.fill").tag("dynamicIsland")
-                            Label("D.I. Mini (beta)", systemImage: "rectangle.topthird.inset.filled").tag("dynamicIslandMini")
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-
-                        Text(overlayStyle == "dynamicIsland"
-                             ? "Positions the overlay at the top of the screen inside the notch area, like a Dynamic Island."
-                             : overlayStyle == "dynamicIslandMini"
-                             ? "Compact style: expands only left and right of the notch — icon on the left, status on the right."
-                             : "Classic floating pill anchored near the bottom of the screen.")
+                        Text("OpenWhisper uses a persistent Wispr-style peel near the bottom of the screen. It stays visible, expands on hover, and can start dictation directly.")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }

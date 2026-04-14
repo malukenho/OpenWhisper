@@ -7,6 +7,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- **Persistent floating peel** — Replaced the old floating bubble / Dynamic Island variants with a single Wispr-style peel that stays visible near the bottom of the screen, expands on hover, and lets you start dictation with a click. While recording it shows cancel, live waveform, and stop controls; while processing it collapses into a compact status surface.
+- **Custom dictation cues** — Added bundled `dictation-start.wav` and `dictation-stop.wav` sounds so recording start/stop now use app-specific audio cues instead of system stock sounds.
+- **Automatic output volume ducking** — OpenWhisper now captures the current system output volume and mute state, ducks playback while dictation is active, and restores the exact previous state when recording ends, is cancelled, or is discarded as too short.
+- **Dictation progress in History** — The History window now includes a live progress card that turns your cumulative word count into equivalents like phrases, tweets, paragraphs, blog posts, chapters, books, and encyclopedia volumes.
+- **@ File Tagging post-processing** — Added a new post-processing action that prefixes file references like `main.swift` with `@` before paste so Cursor and terminal agents can resolve them as context links. Includes preset rules for Cursor, Terminal, iTerm2, and Warp.
+- **History audio playback** — Each transcription can retain its original WAV recording and replay it directly from the History window.
+
+### Changed
+- **Simplified overlay system** — The peel is now the only floating UI mode. The Dynamic Island options and associated overlay code were removed.
+- **Settings refresh** — General settings now describe the always-on floating peel instead of offering multiple overlay modes.
+- **README refresh** — Documentation now reflects the floating peel, volume ducking, custom cue sounds, history insights, and file-tagging workflow.
+
+### Fixed
+- **Hover stability on the floating peel** — Smoothed hover exit handling to stop rapid expand/collapse flicker.
+- **Peel rendering artifacts** — Removed stray outline / square artifacts by clipping the peel cleanly and eliminating peel-mode panel shadow artifacts.
+- **Peel positioning** — Lowered the peel closer to the bottom edge so it interferes less with text fields and other app content.
+
 ---
 
 ## [0.0.2-beta] — 2026-03-05

@@ -4,6 +4,149 @@ import AppKit
 import Combine
 import AVFoundation
 
+private final class SystemVolumeDucker {
+    private struct VolumeState {
+        let outputVolume: Int
+        let isMuted: Bool
+    }
+
+    private var savedState: VolumeState?
+    private let duckedVolume = 5
+
+    func beginDictation() {
+        guard savedState == nil else { return }
+
+        guard let state = currentState() else {
+            print("Could not read current system volume.")
+            return
+        }
+
+        savedState = state
+
+        if !setMuted(false) {
+            print("Could not clear mute before ducking system volume.")
+        }
+
+        if !setOutputVolume(min(state.outputVolume, duckedVolume)) {
+            print("Could not duck system volume.")
+        }
+    }
+
+    func endDictation() {
+        guard let savedState else { return }
+
+        if !setOutputVolume(savedState.outputVolume) {
+            print("Could not restore previous system volume.")
+        }
+
+        if !setMuted(savedState.isMuted) {
+            print("Could not restore previous mute state.")
+        }
+
+        self.savedState = nil
+    }
+
+    private func currentState() -> VolumeState? {
+        let script = """
+        set volumeSettings to get volume settings
+        return (output volume of volumeSettings as text) & "," & (output muted of volumeSettings as text)
+        """
+
+        guard let output = runAppleScript(script) else { return nil }
+        let parts = output.split(separator: ",", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let volume = Int(parts[0]) else { return nil }
+        return VolumeState(outputVolume: volume, isMuted: parts[1].trimmingCharacters(in: .whitespacesAndNewlines) == "true")
+    }
+
+    @discardableResult
+    private func setOutputVolume(_ volume: Int) -> Bool {
+        runAppleScript("set volume output volume \(max(0, min(100, volume)))") != nil
+    }
+
+    @discardableResult
+    private func setMuted(_ muted: Bool) -> Bool {
+        runAppleScript("set volume \(muted ? "with" : "without") output muted") != nil
+    }
+
+    private func runAppleScript(_ script: String) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", script]
+
+        let outputPipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = errorPipe
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            print("Failed to run osascript: \(error)")
+            return nil
+        }
+
+        let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+        if process.terminationStatus != 0 {
+            let message = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Unknown AppleScript error"
+            print("AppleScript volume command failed: \(message)")
+            return nil
+        }
+
+        let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: outputData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+private final class DictationCuePlayer {
+    private let startPlayer: AVAudioPlayer?
+    private let stopPlayer: AVAudioPlayer?
+
+    init(bundle: Bundle = .main) {
+        startPlayer = Self.makePlayer(named: "dictation-start", bundle: bundle)
+        stopPlayer = Self.makePlayer(named: "dictation-stop", bundle: bundle)
+    }
+
+    func playStart() {
+        play(startPlayer, label: "dictation-start.wav")
+    }
+
+    func playStop() {
+        play(stopPlayer, label: "dictation-stop.wav")
+    }
+
+    private func play(_ player: AVAudioPlayer?, label: String) {
+        guard let player else {
+            print("Missing dictation cue: \(label)")
+            return
+        }
+
+        player.stop()
+        player.currentTime = 0
+        player.play()
+    }
+
+    private static func makePlayer(named name: String, bundle: Bundle) -> AVAudioPlayer? {
+        let resourceURL =
+            bundle.url(forResource: name, withExtension: "wav") ??
+            bundle.url(forResource: name, withExtension: "wav", subdirectory: "Resources")
+
+        guard let resourceURL else {
+            print("Could not find bundled dictation cue: \(name).wav")
+            return nil
+        }
+
+        do {
+            let player = try AVAudioPlayer(contentsOf: resourceURL)
+            player.prepareToPlay()
+            return player
+        } catch {
+            print("Could not load dictation cue \(name).wav: \(error)")
+            return nil
+        }
+    }
+}
+
 class TranscriptionManager: ObservableObject {
     enum RecordingMode {
         case none
@@ -35,17 +178,25 @@ class TranscriptionManager: ObservableObject {
     @AppStorage("whisperLanguage") var whisperLanguage: String = ""
     @AppStorage("whisperInitialPrompt") var whisperInitialPrompt: String = ""
 
-    // Overlay style: "bubble" (default) or "dynamicIsland"
-    @AppStorage("overlayStyle") var overlayStyle: String = "bubble"
+    @Published var isPeelHovered: Bool = false
 
     private var isFnKeyCurrentlyPressed = false
     private var lastFnDownTime: Date = Date.distantPast
     private var pttStopTimer: Timer?
+    private var peelHoverExitWorkItem: DispatchWorkItem?
     // Ensures only one whisper process runs at a time
     private var isTranscriptionRunning = false
 
     private let gemini = GeminiService()
     private let rulesStore = PostProcessingStore.shared
+    private let cuePlayer = DictationCuePlayer()
+    private let volumeDucker = SystemVolumeDucker()
+
+    var dictationStats: DictationStats {
+        DictationStats(entries: history)
+    }
+
+    var shouldExpandPersistentPeel: Bool { isPeelHovered || !jobs.isEmpty }
 
     var isAccessibilityTrusted: Bool {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
@@ -54,11 +205,9 @@ class TranscriptionManager: ObservableObject {
 
     private let whisper = WhisperService()
     private var overlayWindow: NSWindow?
-    private var overlayWindowStyle: String = "" // style the current window was built for
     private var eventMonitor: Any?
 
     // Screen where recording was triggered — drives correct overlay placement per monitor
-    @Published var overlayScreenHasNotch: Bool = true
     private var overlayTargetScreen: NSScreen?
 
     init() {
@@ -76,12 +225,37 @@ class TranscriptionManager: ObservableObject {
     func cancelRecording() {
         guard let job = jobs.first(where: { $0.state == .recording }) else { return }
         _ = job.recorder.stopRecording()
+        volumeDucker.endDictation()
         removeJob(job)
-        NSSound(named: "Basso")?.play()
+        cuePlayer.playStop()
     }
 
     func getAudioLevel() -> Float {
         return jobs.first(where: { $0.state == .recording })?.recorder.updateMeters() ?? -160
+    }
+
+    func setPeelHovered(_ hovered: Bool) {
+        peelHoverExitWorkItem?.cancel()
+
+        if hovered {
+            guard !isPeelHovered else { return }
+            isPeelHovered = true
+            updateOverlay()
+            return
+        }
+
+        let collapseWorkItem = DispatchWorkItem { [weak self] in
+            guard let self, self.isPeelHovered else { return }
+            self.isPeelHovered = false
+            self.updateOverlay()
+        }
+
+        peelHoverExitWorkItem = collapseWorkItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: collapseWorkItem)
+    }
+
+    func refreshFloatingUI() {
+        updateOverlay()
     }
 
     // MARK: - Recording
@@ -103,12 +277,12 @@ class TranscriptionManager: ObservableObject {
                     print("Microphone access denied.")
                     return
                 }
-                NSSound(named: "Basso")?.play()
+                self.volumeDucker.beginDictation()
+                self.cuePlayer.playStart()
                 job.recorder.startRecording()
                 // Capture the display where the user is working so the overlay lands on the right monitor
                 let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
                 self.overlayTargetScreen = mouseScreen ?? NSScreen.main
-                self.overlayScreenHasNotch = (self.overlayTargetScreen?.safeAreaInsets.top ?? 0) > 0
                 self.objectWillChange.send()
                 self.jobs.append(job)
                 self.updateOverlay()
@@ -149,13 +323,15 @@ class TranscriptionManager: ObservableObject {
         // Discard recordings shorter than 1 second — too brief to be intentional
         guard Date().timeIntervalSince(job.startedAt) >= 1.0 else {
             _ = job.recorder.stopRecording()
+            volumeDucker.endDictation()
             removeJob(job)
-            NSSound(named: "Basso")?.play()
+            cuePlayer.playStop()
             return
         }
 
-        NSSound(named: "Pop")?.play()
         job.audioURL = job.recorder.stopRecording()
+        volumeDucker.endDictation()
+        cuePlayer.playStop()
         setJobState(job, .queued)
         processNextQueued()
     }
@@ -236,6 +412,9 @@ class TranscriptionManager: ObservableObject {
                     await MainActor.run { self.insertText(text, originalText: text, source: nil, job: job) }
                 }
             }
+        case .fileTagging:
+            let tagged = FileTaggingService.apply(text)
+            insertText(tagged, originalText: text, source: tagged != text ? "@ File Tagging" : nil, job: job)
         default:
             insertText(text, originalText: text, source: nil, job: job)
         }
@@ -352,210 +531,73 @@ class TranscriptionManager: ObservableObject {
     // MARK: - Overlay
 
     private func updateOverlay() {
-        guard !jobs.isEmpty else {
-            overlayWindow?.orderOut(nil)
-            return
-        }
-
-        // Recreate the window if the style has changed since it was first built
-        if overlayWindowStyle != overlayStyle {
-            overlayWindow?.orderOut(nil)
-            overlayWindow = nil
-        }
-
-        let count = CGFloat(jobs.count)
-
-        if overlayStyle == "dynamicIsland" {
-            updateDynamicIslandOverlay(count: count)
-        } else if overlayStyle == "dynamicIslandMini" {
-            updateDynamicIslandMiniOverlay()
-        } else {
-            updateBubbleOverlay(count: count)
-        }
-
-        overlayWindowStyle = overlayStyle
+        updatePersistentPeelOverlay()
         overlayWindow?.orderFrontRegardless()
     }
 
-    private func updateBubbleOverlay(count: CGFloat) {
-        let rowH: CGFloat = 40
-        let divH: CGFloat = 1
-        let padH: CGFloat = 16
-        let height = count * rowH + max(0, count - 1) * divH + padH
-        let width: CGFloat = 185
+    private func updatePersistentPeelOverlay() {
+        let expanded = shouldExpandPersistentPeel
+        let isRecording = jobs.contains { $0.state == .recording }
+        let isBusy = !jobs.isEmpty
 
-        if overlayWindow == nil {
-            let window = makeOverlayWindow(width: width, height: height, level: .floating)
-            overlayWindow = window
+        let width: CGFloat
+        let height: CGFloat
 
-            let mouseLocation = NSEvent.mouseLocation
-            let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) ?? NSScreen.main
-            if let screen = screen {
-                let x = screen.frame.minX + (screen.frame.width - width) / 2
-                let y = screen.frame.minY + screen.frame.height * 0.10
-                overlayWindow?.setFrameOrigin(NSPoint(x: x, y: y))
-            }
+        if expanded {
+            width = isRecording ? 184 : (isBusy ? 210 : 176)
+            height = 56
         } else {
-            if let origin = overlayWindow?.frame.origin {
-                overlayWindow?.setFrame(
-                    NSRect(x: origin.x, y: origin.y, width: width, height: height),
-                    display: true, animate: true)
-            }
+            width = 60
+            height = 18
         }
-    }
 
-    private func updateDynamicIslandOverlay(count: CGFloat) {
-        // Each row: 46pt icon + 13*2 vertical padding = 72pt. Dividers = 0.5pt.
-        let rowH: CGFloat = 72
-        let divH: CGFloat = 1
-        let notchClearance: CGFloat = 30  // matches DynamicIslandOverlayView
-        let height = count * rowH + max(0, count - 1) * divH + notchClearance
-        let width: CGFloat = 320
-
-        // Use the screen where recording was triggered; fall back to main screen
-        let screen = overlayTargetScreen ?? NSScreen.screens.first ?? NSScreen.main!
-        // Center of the screen — the notch is always here
-        let screenCenterX = screen.frame.minX + screen.frame.width / 2
-
-        // On non-notch screens sit just below the menu bar; on notch screens pin to screen top
-        let yTop: CGFloat = overlayScreenHasNotch
-            ? round(screen.frame.maxY)
-            : round(screen.visibleFrame.maxY) + notchClearance  // visibleFrame already excludes menu bar
-
-        // Final frame: pinned to the very top (or just below menu bar on non-notch), expands from center outward
+        let screen = preferredOverlayScreen()
         let targetFrame = NSRect(
-            x: round(screenCenterX - width / 2),
-            y: yTop - height,
+            x: screen.frame.minX + (screen.frame.width - width) / 2,
+            y: screen.frame.minY + 3,
             width: width,
             height: height
         )
+        let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
 
         if overlayWindow == nil {
-            let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-            let window = makeOverlayWindow(width: width, height: height, level: level, style: "dynamicIsland")
+            let window = makeOverlayWindow(width: width, height: height, level: level)
             overlayWindow = window
-
-            // Start as a narrow pill the same width as the hardware notch, then
-            // expand outward to both sides — the "notch growing" visual.
-            let notchW: CGFloat = 130
-            let startFrame = NSRect(
-                x: round(screenCenterX - notchW / 2),
-                y: yTop - notchClearance,
-                width: notchW,
-                height: notchClearance
-            )
-            overlayWindow?.setFrame(startFrame, display: false)
-            overlayWindow?.orderFrontRegardless()
-
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.45
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.46, 0.45, 0.94)
-                ctx.allowsImplicitAnimation = true
-                overlayWindow?.animator().setFrame(targetFrame, display: true)
-            }
+            overlayWindow?.setFrame(targetFrame, display: false)
         } else {
-            // Subsequent jobs: expand height downward, keep centered width
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.38
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.46, 0.45, 0.94)
-                ctx.allowsImplicitAnimation = true
-                overlayWindow?.animator().setFrame(targetFrame, display: true)
-            }
+            overlayWindow?.setFrame(targetFrame, display: true, animate: true)
         }
     }
 
-    private func updateDynamicIslandMiniOverlay() {
-        // Mini style: fixed height (notch height only), expands left+right — never grows downward
-        let height: CGFloat = 32
-        let width: CGFloat = 250  // 40 (left) + 162 (notch) + 40 (right) + 4*2 (padding)
-
-        // Use the screen where recording was triggered; fall back to main screen
-        let screen = overlayTargetScreen ?? NSScreen.screens.first ?? NSScreen.main!
-        let screenCenterX = screen.frame.minX + screen.frame.width / 2
-
-        // On notch screens: pin flush to the top of the screen (view merges with the hardware notch).
-        // On non-notch screens: float just below the menu bar as a standalone pill.
-        let yOrigin: CGFloat
-        if overlayScreenHasNotch {
-            yOrigin = round(screen.frame.maxY) - height  // flush — no gap
-        } else {
-            yOrigin = round(screen.visibleFrame.maxY) - height - 4  // small breathing room
-        }
-
-        let targetFrame = NSRect(
-            x: round(screenCenterX - width / 2),
-            y: yOrigin,
-            width: width,
-            height: height
-        )
-
-        if overlayWindow == nil {
-            let level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
-            let window = makeOverlayWindow(width: width, height: height, level: level, style: "dynamicIslandMini")
-            overlayWindow = window
-
-            // Start hidden: on notch screens animate down from inside the notch;
-            // on non-notch screens start at the final position (fade in only, no slide).
-            let notchW: CGFloat = 162
-            let startFrame = NSRect(
-                x: round(screenCenterX - notchW / 2),
-                y: overlayScreenHasNotch ? round(screen.frame.maxY) : yOrigin,
-                width: notchW,
-                height: height
-            )
-            overlayWindow?.alphaValue = 0
-            overlayWindow?.setFrame(startFrame, display: false)
-            overlayWindow?.orderFrontRegardless()
-
-            // Phase 1: fade in
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.08
-                ctx.allowsImplicitAnimation = true
-                overlayWindow?.animator().alphaValue = 1
-            }
-
-            // Phase 2: spring outward with overshoot (bounce)
-            let bounceFrame = NSRect(
-                x: targetFrame.minX - 6,
-                y: targetFrame.minY - 5,
-                width: targetFrame.width + 12,
-                height: targetFrame.height
-            )
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.38
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.25, 0.46, 0.45, 0.94)
-                ctx.allowsImplicitAnimation = true
-                overlayWindow?.animator().setFrame(bounceFrame, display: true)
-            }, completionHandler: {
-                // Phase 3: snap back to final size — the "bounce"
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.22
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.33, 0.0, 0.66, 1.0)
-                    ctx.allowsImplicitAnimation = true
-                    self.overlayWindow?.animator().setFrame(targetFrame, display: true)
-                }
-            })
-        }
-        // Mini style never resizes on queue changes — the badge conveys the count
-    }
-
-    private func makeOverlayWindow(width: CGFloat, height: CGFloat, level: NSWindow.Level, style: String = "bubble") -> NSWindow {
-        let window = NSWindow(
+    private func makeOverlayWindow(width: CGFloat, height: CGFloat, level: NSWindow.Level) -> NSWindow {
+        let window = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-            styleMask: [.borderless, .fullSizeContentView],
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered, defer: false)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.level = level
-        window.hasShadow = (style == "dynamicIsland" || style == "dynamicIslandMini")
-        if style == "dynamicIsland" {
-            window.contentView = NSHostingView(rootView: DynamicIslandOverlayView(manager: self))
-        } else if style == "dynamicIslandMini" {
-            window.contentView = NSHostingView(rootView: DynamicIslandMiniOverlayView(manager: self))
-        } else {
-            window.contentView = NSHostingView(rootView: RecordingOverlayView(manager: self))
-        }
+        window.hasShadow = false
+        window.isFloatingPanel = true
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        window.hidesOnDeactivate = false
+        window.isMovableByWindowBackground = false
+        window.isReleasedWhenClosed = false
+        window.acceptsMouseMovedEvents = true
+        window.contentView = NSHostingView(rootView: PersistentPeelView(manager: self))
         return window
+    }
+
+    private func preferredOverlayScreen() -> NSScreen {
+        if !jobs.isEmpty, let overlayTargetScreen {
+            return overlayTargetScreen
+        }
+
+        if let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
+            return mouseScreen
+        }
+
+        return NSScreen.screens.first ?? NSScreen.main!
     }
 
     // MARK: - Helpers

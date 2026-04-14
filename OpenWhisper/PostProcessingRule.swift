@@ -8,6 +8,9 @@ enum ActionType: Codable, Equatable {
     case passThrough
     case shortcut(name: String)
     case gemini(prompt: String)
+    /// Automatically prefix file references (e.g. `user.js`) with `@` so
+    /// AI IDEs like Cursor and terminal agents treat them as file context links.
+    case fileTagging
 
     enum CodingKeys: String, CodingKey {
         case type, name, prompt
@@ -24,6 +27,8 @@ enum ActionType: Codable, Equatable {
         case .gemini(let prompt):
             try container.encode("gemini", forKey: .type)
             try container.encode(prompt, forKey: .prompt)
+        case .fileTagging:
+            try container.encode("fileTagging", forKey: .type)
         }
     }
 
@@ -37,6 +42,8 @@ enum ActionType: Codable, Equatable {
         case "gemini":
             let prompt = try container.decode(String.self, forKey: .prompt)
             self = .gemini(prompt: prompt)
+        case "fileTagging":
+            self = .fileTagging
         default:
             self = .passThrough
         }
@@ -47,6 +54,7 @@ enum ActionType: Codable, Equatable {
         case .passThrough: return "Insert as-is"
         case .shortcut(let name): return "Shortcut: \(name)"
         case .gemini: return "Gemini AI"
+        case .fileTagging: return "@ File Tagging"
         }
     }
 }
